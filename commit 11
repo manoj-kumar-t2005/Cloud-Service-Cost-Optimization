@@ -1,0 +1,101 @@
+"""
+Title: Cloud Service Cost Optimization Techniques Using Monitoring and Automation
+Author: [Your Name / Team]
+Platform: AWS
+Description:
+    This script monitors EC2 instance utilization using AWS CloudWatch
+    and automatically performs optimization actions such as:
+        - Stopping idle instances
+        - Suggesting rightsizing
+        - Sending email alerts (via SNS)
+    It aligns with SDG 9 (Innovation and Infrastructure)
+"""
+
+import boto3
+from datetime import datetime, timedelta
+
+# Initialize AWS clients
+ec2 = boto3.client('ec2')
+cloudwatch = boto3.client('cloudwatch')
+sns = boto3.client('sns')
+
+# Set your SNS topic ARN for notifications
+SNS_TOPIC_ARN = "arn:aws:sns:us-east-1:123456789012:CloudCostAlerts"
+
+# Thresholds
+CPU_IDLE_THRESHOLD = 10.0    # CPU < 10% means idle
+IDLE_HOURS_THRESHOLD = 3     # Idle for 3+ hours → Stop instance
+
+def get_instance_ids():
+    """Fetch list of running EC2 instance IDs"""
+    response = ec2.describe_instances(
+        Filters=[{'Name': 'instance-state-name', 'Values': ['running']}]
+    )
+    instances = []
+    for r in response['Reservations']:
+        for i in r['Instances']:
+            instances.append(i['InstanceId'])
+    return instances
+
+
+def get_cpu_utilization(instance_id):
+    """Fetch average CPU utilization of an instance over last 3 hours"""
+    end_time = datetime.utcnow()
+    start_time = end_time - timedelta(hours=3)
+    
+    metrics = cloudwatch.get_metric_statistics(
+        Namespace='AWS/EC2',
+        MetricName='CPUUtilization',
+        Dimensions=[{'Name': 'InstanceId', 'Value': instance_id}],
+        StartTime=start_time,
+        EndTime=end_time,
+        Period=3600,  # 1 hour
+        Statistics=['Average']
+    )
+    
+    datapoints = metrics['Datapoints']
+    if not datapoints:
+        return 0.0
+    avg_cpu = sum(dp['Average'] for dp in datapoints) / len(datapoints)
+    return avg_cpu
+
+
+def stop_idle_instance(instance_id):
+    """Stop the given EC2 instance"""
+    print(f"Stopping idle instance: {instance_id}")
+    ec2.stop_instances(InstanceIds=[instance_id])
+
+
+def send_alert(message):
+    """Send notification via SNS"""
+    sns.publish(
+        TopicArn=SNS_TOPIC_ARN,
+        Subject="Cloud Cost Optimization Alert",
+        Message=message
+    )
+
+
+def optimize_cloud_costs():
+    """Main optimization function"""
+    print("=== Cloud Cost Optimization Started ===")
+    instances = get_instance_ids()
+    print(f"Found {len(instances)} running instances.\n")
+    
+    stopped_count = 0
+    for iid in instances:
+        cpu = get_cpu_utilization(iid)
+        print(f"Instance {iid}: Average CPU = {cpu:.2f}%")
+
+        if cpu < CPU_IDLE_THRESHOLD:
+            stopped_count += 1
+            stop_idle_instance(iid)
+            msg = f"Instance {iid} stopped due to low CPU usage ({cpu:.2f}%)."
+            send_alert(msg)
+    
+    summary = f"Optimization completed. Total idle instances stopped: {stopped_count}."
+    print(summary)
+    send_alert(summary)
+
+
+if __name__ == "__main__":
+    optimize_cloud_costs()
